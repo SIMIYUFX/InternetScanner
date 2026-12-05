@@ -1,0 +1,149 @@
+name: SIMIYU SECURITY SCAN
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Authorized target HTTPS URL"
+        required: true
+        type: string
+      authorized:
+        description: "I own this target or have explicit permission to test it"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: ${{ inputs.authorized == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Validate target
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+        run: |
+          python3 - <<'PY'
+          import os, socket, ipaddress
+          from urllib.parse import urlsplit
+
+          url = os.environ["TARGET_URL"]
+          p = urlsplit(url)
+
+          if p.scheme != "https" or not p.hostname or p.username or p.password:
+              raise SystemExit("Rejected: provide a valid HTTPS URL without credentials.")
+
+          try:
+              addresses = socket.getaddrinfo(p.hostname, None)
+          except socket.gaierror:
+              raise SystemExit("Rejected: hostname could not be resolved.")
+
+          for item in addresses:
+              ip = ipaddress.ip_address(item[4][0])
+              if not ip.is_global:
+                  raise SystemExit("Rejected: target resolves to a non-public IP.")
+
+          print("Target validation passed.")
+          PY
+
+      - name: Install scanning tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y golang-go
+          go install github.com/projectdiscovery/httpx/cmd/httpx@latest
+          go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare reports
+        run: mkdir -p reports
+
+      - name: HTTP reconnaissance
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+        run: |
+          httpx -u "$TARGET_URL" \
+            -silent -status-code -title -tech-detect -json \
+            -o reports/httpx.json
+
+      - name: Nuclei security checks
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+        run: |
+          nuclei -update-templates
+          nuclei -u "$TARGET_URL" \
+            -severity medium,high,critical \
+            -tags misconfig,exposure,ssl,headers \
+            -rl 2 -c 2 -timeout 5 -retries 1 \
+            -jsonl -no-interactsh \
+            -o reports/nuclei.jsonl
+
+      - name: Generate SIMIYU report
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          source = Path("reports/nuclei.jsonl")
+          findings = []
+
+          if source.exists():
+              for line in source.read_text().splitlines():
+                  try:
+                      item = json.loads(line)
+                      info = item.get("info", {})
+                      severity = str(info.get("severity", "")).lower()
+                      if severity in ("critical", "high", "medium"):
+                          findings.append((severity, item))
+                  except json.JSONDecodeError:
+                      continue
+
+          order = {"critical": 0, "high": 1, "medium": 2}
+          findings.sort(key=lambda x: order[x[0]])
+
+          output = [
+              "SIMIYU SECURITY REPORT",
+              "======================",
+              "Target: " + __import__("os").environ.get("TARGET_URL", "See workflow input"),
+              "Scope: Selected non-invasive Nuclei checks",
+              ""
+          ]
+
+          if not findings:
+              output.append(
+                  "No Critical, High or Medium findings were reported by the selected checks."
+              )
+              output.append("This does not prove the target is secure.")
+          else:
+              for severity, item in findings:
+                  info = item.get("info", {})
+                  output.extend([
+                      f"[{severity.upper()}] {info.get('name', 'Unnamed finding')}",
+                      f"Template: {item.get('template-id', 'Unknown')}",
+                      f"Matched: {item.get('matched-at', 'Not provided')}",
+                      f"Evidence: {item.get('matcher-name', 'See raw JSON report')}",
+                      ""
+                  ])
+
+          Path("simiyu.txt").write_text("\n".join(output) + "\n")
+          print("\n".join(output))
+          PY
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simiyu-security-report
+          path: |
+            reports/
+            simiyu.txt
+          if-no-files-found: warn
+          retention-days: 14
