@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       authorized:
-        description: "I own this target or have explicit permission to test it"
+        description: "I have permission to test this target"
         required: true
         type: boolean
         default: false
@@ -34,21 +34,18 @@ jobs:
           import os, socket, ipaddress
           from urllib.parse import urlsplit
 
-          url = os.environ["TARGET_URL"]
-          p = urlsplit(url)
-
+          p = urlsplit(os.environ["TARGET_URL"])
           if p.scheme != "https" or not p.hostname or p.username or p.password:
-              raise SystemExit("Rejected: provide a valid HTTPS URL without credentials.")
+              raise SystemExit("Rejected: valid HTTPS URL required.")
 
           try:
               addresses = socket.getaddrinfo(p.hostname, None)
           except socket.gaierror:
-              raise SystemExit("Rejected: hostname could not be resolved.")
+              raise SystemExit("Rejected: hostname resolution failed.")
 
           for item in addresses:
-              ip = ipaddress.ip_address(item[4][0])
-              if not ip.is_global:
-                  raise SystemExit("Rejected: target resolves to a non-public IP.")
+              if not ipaddress.ip_address(item[4][0]).is_global:
+                  raise SystemExit("Rejected: non-public target address.")
 
           print("Target validation passed.")
           PY
@@ -61,8 +58,19 @@ jobs:
           go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
           echo "$HOME/go/bin" >> "$GITHUB_PATH"
 
+      - name: Cache Nuclei templates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/nuclei-templates
+            ~/.cache/nuclei
+          key: nuclei-templates-${{ runner.os }}-v1
+
       - name: Prepare reports
-        run: mkdir -p reports
+        run: |
+          mkdir -p reports
+          : > reports/nuclei.jsonl
+          echo "NOT_STARTED" > reports/nuclei_status.txt
 
       - name: HTTP reconnaissance
         env:
@@ -73,69 +81,96 @@ jobs:
             -o reports/httpx.json
 
       - name: Nuclei security checks
+        timeout-minutes: 8
         env:
           TARGET_URL: ${{ inputs.target_url }}
         run: |
-          nuclei -update-templates
-          nuclei -u "$TARGET_URL" \
+          set +e
+
+          echo "Updating Nuclei templates (maximum 120 seconds)..."
+          timeout 120s nuclei -update-templates
+          UPDATE_CODE=$?
+
+          if [ "$UPDATE_CODE" -ne 0 ]; then
+            echo "Template update incomplete; continuing with available templates."
+          fi
+
+          echo "Starting limited security scan (maximum 300 seconds)..."
+          timeout 300s nuclei -u "$TARGET_URL" \
             -severity medium,high,critical \
             -tags misconfig,exposure,ssl,headers \
             -rl 2 -c 2 -timeout 5 -retries 1 \
             -jsonl -no-interactsh \
             -o reports/nuclei.jsonl
 
+          SCAN_CODE=$?
+
+          if [ "$SCAN_CODE" -eq 0 ]; then
+            echo "COMPLETED" > reports/nuclei_status.txt
+          elif [ "$SCAN_CODE" -eq 124 ]; then
+            echo "TIMED_OUT" > reports/nuclei_status.txt
+          else
+            echo "FAILED: exit code $SCAN_CODE" > reports/nuclei_status.txt
+          fi
+
+          echo "Nuclei scan exit code: $SCAN_CODE"
+          exit 0
+
       - name: Generate SIMIYU report
+        if: always()
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
         run: |
           python3 - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
 
-          source = Path("reports/nuclei.jsonl")
+          status_file = Path("reports/nuclei_status.txt")
+          status = status_file.read_text().strip() if status_file.exists() else "NOT_RUN"
+
           findings = []
+          source = Path("reports/nuclei.jsonl")
 
           if source.exists():
               for line in source.read_text().splitlines():
                   try:
                       item = json.loads(line)
-                      info = item.get("info", {})
-                      severity = str(info.get("severity", "")).lower()
+                      severity = str(item.get("info", {}).get("severity", "")).lower()
                       if severity in ("critical", "high", "medium"):
                           findings.append((severity, item))
                   except json.JSONDecodeError:
-                      continue
-
-          order = {"critical": 0, "high": 1, "medium": 2}
-          findings.sort(key=lambda x: order[x[0]])
+                      pass
 
           output = [
               "SIMIYU SECURITY REPORT",
               "======================",
-              "Target: " + __import__("os").environ.get("TARGET_URL", "See workflow input"),
-              "Scope: Selected non-invasive Nuclei checks",
+              "Target: " + os.environ.get("TARGET_URL", "Unknown"),
+              "Nuclei status: " + status,
               ""
           ]
 
-          if not findings:
-              output.append(
-                  "No Critical, High or Medium findings were reported by the selected checks."
-              )
-              output.append("This does not prove the target is secure.")
-          else:
+          if status != "COMPLETED":
+              output.append("INCOMPLETE SCAN: results cannot establish that the target is safe.")
+              output.append("")
+
+          if findings:
+              order = {"critical": 0, "high": 1, "medium": 2}
+              findings.sort(key=lambda x: order[x[0]])
               for severity, item in findings:
                   info = item.get("info", {})
                   output.extend([
                       f"[{severity.upper()}] {info.get('name', 'Unnamed finding')}",
                       f"Template: {item.get('template-id', 'Unknown')}",
                       f"Matched: {item.get('matched-at', 'Not provided')}",
-                      f"Evidence: {item.get('matcher-name', 'See raw JSON report')}",
                       ""
                   ])
+          else:
+              output.append("No Critical, High or Medium findings were reported by the available checks.")
+              output.append("This does not prove the target is secure.")
 
           Path("simiyu.txt").write_text("\n".join(output) + "\n")
           print("\n".join(output))
           PY
-        env:
-          TARGET_URL: ${{ inputs.target_url }}
 
       - name: Upload scan reports
         if: always()
