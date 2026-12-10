@@ -1,5 +1,0 @@
-.env
-*.token
-config/secrets.json
-__pycache__/
-*.pyc
