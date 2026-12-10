@@ -1,1 +1,0 @@
-{"ai_engine":"ollama","ai_model":"huihui_ai/qwen2.5-coder-abliterate:1.5b","execution_engine":"github_actions","report_file":"simiyu.txt","maximum_additional_rounds":3,"authorized_targets_only":true}

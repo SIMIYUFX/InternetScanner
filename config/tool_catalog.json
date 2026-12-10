@@ -1,1 +1,0 @@
-{"tools":["httpx","nmap","owasp-zap","nuclei","sqlmap","schemathesis","testssl","trivy","gitleaks","python","k6"]}
