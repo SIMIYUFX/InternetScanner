@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trading Journal</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #10131a;
+      color: #f4f6fb;
+    }
+    body {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+    form {
+      display: grid;
+      gap: 12px;
+    }
+    input, textarea, select, button {
+      box-sizing: border-box;
+      width: 100%;
+      border: 1px solid #394150;
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #1a1f2a;
+      color: inherit;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+      background: #2b0c5e;
+      border-color: #6941a5;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Trading Journal</h1>
+    <form id="journal-form">
+      <label>
+        Date
+        <input id="trade-date" type="date" required>
+      </label>
+      <label>
+        Symbol
+        <input id="symbol" type="text" placeholder="EURUSD" required>
+      </label>
+      <label>
+        Direction
+        <select id="direction" required>
+          <option value="Long">Long</option>
+          <option value="Short">Short</option>
+        </select>
+      </label>
+      <label>
+        Notes
+        <textarea id="notes" rows="6" placeholder="Entry, exit, and lessons learned"></textarea>
+      </label>
+      <button type="submit">Save entry</button>
+    </form>
+  </main>
+  <script>
+    document.getElementById("journal-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      var entry = {
+        date: document.getElementById("trade-date").value,
+        symbol: document.getElementById("symbol").value,
+        direction: document.getElementById("direction").value,
+        notes: document.getElementById("notes").value
+      };
+      var entries = JSON.parse(localStorage.getItem("trading-journal") || "[]");
+      entries.push(entry);
+      localStorage.setItem("trading-journal", JSON.stringify(entries));
+      window.alert("Trading journal entry saved.");
+    });
+  </script>
+</body>
+</html>
